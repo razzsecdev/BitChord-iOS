@@ -2,6 +2,8 @@ import BitChordCore
 import Perception
 import SwiftUI
 import UIKit
+import AVKit
+import Photos
 
 // Ports app/src/main/java/com/music/bitchord/ui/player/AndroidLyricsShareSheet.kt: the picked lines,
 // drawn, with the two things you can do to the picture. Built on the Replay's sheet — the same
@@ -18,17 +20,23 @@ import UIKit
 @Perceptible
 final class LyricsShareModel {
     private(set) var card: UIImage?
+    private(set) var style: LyricsCardStyle = .gradient
+    private(set) var showLogo = true
     private(set) var story = false
     private(set) var failed = false
     private(set) var saved = false
     private(set) var saving = false
 
-    @PerceptionIgnored private let draw: (Bool) async -> UIImage?
+    @PerceptionIgnored private let draw: (Bool, Bool, LyricsCardStyle) async -> UIImage?
     @PerceptionIgnored private let saver: ReplayPhotoSaver
 
-    init(story: Bool = false, draw: @escaping (Bool) async -> UIImage?, saver: @escaping ReplayPhotoSaver = ReplayPhotos.live) {
+    convenience init(story: Bool = false, draw: @escaping (Bool) async -> UIImage?, saver: @escaping ReplayPhotoSaver = ReplayPhotos.live) {
+        self.init(story: story, drawCard: { story, _, _ in await draw(story) }, saver: saver)
+    }
+
+    init(story: Bool = false, drawCard: @escaping (Bool, Bool, LyricsCardStyle) async -> UIImage?, saver: @escaping ReplayPhotoSaver = ReplayPhotos.live) {
         self.story = story
-        self.draw = draw
+        self.draw = drawCard
         self.saver = saver
     }
 
@@ -49,7 +57,7 @@ final class LyricsShareModel {
         card = nil
         failed = false
         saved = false
-        if let image = await draw(story) {
+        if let image = await draw(story, showLogo, style) {
             card = image
         } else {
             failed = true
@@ -64,6 +72,18 @@ final class LyricsShareModel {
         await render()
     }
 
+    func setLogo(_ visible: Bool) async {
+        guard canToggleStory, showLogo != visible else { return }
+        showLogo = visible
+        await render()
+    }
+
+    func setStyle(_ value: LyricsCardStyle) async {
+        guard canToggleStory, value != style else { return }
+        style = value
+        await render()
+    }
+
     func save() async {
         guard let card, canSave else { return }
         saving = true
@@ -73,19 +93,38 @@ final class LyricsShareModel {
 }
 
 struct LyricsShareSheet: View {
+    @Environment(\.bitChordOptionalPlayer) private var player
+    @State private var video = false
+    @State private var movie: URL?
+    @State private var previewPlayer: AVPlayer?
+    @State private var exportError: String?
+    @State private var movieSaved = false
     let request: LyricsShareRequest
+
+    private var source: AVURLAsset? {
+        if let url = PlaybackSourceFactory.localFileURL(of: request.song) ?? player?.sources.savedFile(request.song)?.url {
+            return AVURLAsset(url: url)
+        }
+        guard player?.currentSong == request.song, let stream = player?.currentStream else { return nil }
+        return AVURLAsset(url: stream.url, options: ["AVURLAssetHTTPHeaderFieldsKey": stream.headers])
+    }
+
+    private var timed: Bool {
+        request.lines.filter { !$0.isGap }.allSatisfy { ($0.stopMs ?? 0) > ($0.startMs ?? 0) }
+    }
     @State private var model: LyricsShareModel
 
     init(request: LyricsShareRequest, saver: @escaping ReplayPhotoSaver = ReplayPhotos.live) {
         self.request = request
-        _model = State(initialValue: LyricsShareModel(draw: { story in
-            await LyricsShareCard.render(request: request, story: story)
+        _model = State(initialValue: LyricsShareModel(drawCard: { story, showLogo, style in
+            await LyricsShareCard.render(request: request, story: story, showLogo: showLogo, style: style)
         }, saver: saver))
     }
 
     var body: some View {
         WithPerceptionTracking {
 
+        ScrollView {
         VStack(alignment: .leading, spacing: 0) {
             Text(L10n.lyricsShareTitle)
                 .font(.title.weight(.heavy))
@@ -94,6 +133,25 @@ struct LyricsShareSheet: View {
             Text(L10n.lyricsShareDescription)
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
+
+            VStack(spacing: 8) {
+                Picker("Format", selection: $video) {
+                    Text("Video").tag(true).disabled(!timed || source == nil)
+                    Text("Image").tag(false)
+                }
+                .pickerStyle(.segmented)
+                Picker("Style", selection: Binding(get: { model.style }, set: { value in
+                    Task { await model.setStyle(value) }
+                })) {
+                    ForEach(LyricsCardStyle.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .disabled(!model.canToggleStory)
+
+            }
+            .padding(8)
+            .modifier(BitChordGlass(shape: RoundedRectangle(cornerRadius: 18, style: .continuous)))
+            .padding(.top, 12)
 
             preview
                 .padding(.top, 16)
@@ -111,6 +169,16 @@ struct LyricsShareSheet: View {
             .padding(.top, 14)
             .accessibilityIdentifier("lyricsShare.story")
 
+            Toggle("Show BitChord logo", isOn: Binding(
+                get: { model.showLogo },
+                set: { visible in Task { await model.setLogo(visible) } }
+            ))
+            .disabled(!model.canToggleStory)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .modifier(BitChordGlass(shape: RoundedRectangle(cornerRadius: 16, style: .continuous)))
+            .padding(.top, 12)
+
             if model.failed {
                 Text(L10n.couldntDrawPicture)
                     .font(.subheadline)
@@ -122,6 +190,24 @@ struct LyricsShareSheet: View {
                 Color.clear.frame(height: 12)
             }
 
+            if video {
+                if let exportError { Text(exportError).font(.footnote) }
+                if let movie {
+                    HStack {
+                        Button(movieSaved ? L10n.savedBang : L10n.save) {
+                            Task {
+                                do {
+                                    try await PHPhotoLibrary.shared().performChanges {
+                                        PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: movie)
+                                    }
+                                    if self.movie == movie { movieSaved = true }
+                                } catch { exportError = error.localizedDescription }
+                            }
+                        }.buttonStyle(.bordered).disabled(movieSaved)
+                        ShareLink(item: movie).buttonStyle(.borderedProminent)
+                    }
+                } else if exportError == nil { ProgressView("Preparing video…") }
+            } else {
             HStack(spacing: 12) {
                 ShareActionButton(title: model.saveLabel,
                                   symbol: model.saved ? "checkmark" : "square.and.arrow.down",
@@ -142,14 +228,30 @@ struct LyricsShareSheet: View {
                 }
             }
             .padding(.top, 22)
+            }
         }
         .padding(.horizontal, 20)
         .padding(.top, 28)
         .padding(.bottom, 20)
+        }
         .task { await model.render() }
-        // Android's sheet wraps its column; a large detent left half the screen empty under the
-        // buttons.
-        .fittedSheet()
+        .task(id: [video.description, model.story.description, model.showLogo.description, model.style.rawValue].joined(separator: "/")) {
+            previewPlayer?.pause()
+            previewPlayer = nil
+            movie = nil
+            movieSaved = false
+            exportError = nil
+            guard video else { return }
+            guard let source, timed else { exportError = "Timed lyrics and readable song audio are required."; return }
+            do {
+                let url = try await LyricsMovie.export(request: request, source: source, story: model.story,
+                                                      logo: model.showLogo, style: model.style)
+                if Task.isCancelled { try? FileManager.default.removeItem(at: url); return }
+                movie = url
+                previewPlayer = AVPlayer(url: url)
+            } catch { if !Task.isCancelled { exportError = error.localizedDescription } }
+        }
+        .presentationDetents([.large])
 
         }
     }
@@ -159,10 +261,9 @@ struct LyricsShareSheet: View {
     /// spare.
     private var preview: some View {
         let ratio = previewRatio
-        let share = min(max(0.72 * ratio, 0.36), 0.92)
         return Color.clear
             .aspectRatio(ratio, contentMode: .fit)
-            .bitChordContainerRelativeFrame(.horizontal) { length, _ in length * share }
+            .frame(maxWidth: 340, maxHeight: 270)
             .overlay { previewContent }
             .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
             .frame(maxWidth: .infinity)
@@ -176,7 +277,9 @@ struct LyricsShareSheet: View {
     private var previewContent: some View {
         ZStack {
             RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Color(.secondarySystemFill))
-            if let card = model.card {
+            if video, let previewPlayer {
+                VideoPlayer(player: previewPlayer)
+            } else if let card = model.card {
                 Image(uiImage: card)
                     .resizable()
                     .scaledToFit()

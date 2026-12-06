@@ -21,6 +21,8 @@ struct LyricsShareLine: Equatable, Sendable {
     var text: String
     var subText: String?
     var isGap = false
+    var startMs: Int? = nil
+    var stopMs: Int? = nil
 }
 
 /// Everything the card renderer needs, gathered once by the panel.
@@ -193,7 +195,10 @@ final class LyricsShareController {
             previous = index
             guard let line = line(at: index) else { continue }
             let sub = subLines.flatMap { $0.indices.contains(index) ? $0[index].text : nil }
-            shared.append(LyricsShareLine(text: line.text, subText: sub.flatMap { differing($0, from: line.text) }))
+            let nextStart = lines.dropFirst(index + 1).first { $0.timeMs > line.timeMs }?.timeMs
+            let stop = line.endMs > line.timeMs ? line.endMs : nextStart
+            shared.append(LyricsShareLine(text: line.text, subText: sub.flatMap { differing($0, from: line.text) },
+                                          startMs: line.timeMs, stopMs: stop))
         }
         let picked = shared.filter { $0.isGap || !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         // A pick with no words in it (blank lines, with only a gap mark between them) draws nothing

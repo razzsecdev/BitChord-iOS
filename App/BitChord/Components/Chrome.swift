@@ -6,6 +6,31 @@ import Perception
 // SearchField, QueueActionNotice, ArtworkBackdrop}.kt. Android faked Apple's materials with a
 // haze library; SwiftUI's materials are the real thing.
 
+struct BitChordGlass<S: InsettableShape>: ViewModifier {
+    let shape: S
+    var reduceBlur = false
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if reduceBlur || reduceTransparency {
+            content.background(Color(.secondarySystemBackground), in: shape)
+        } else if #available(iOS 26, *) {
+            content.glassEffect(.regular, in: shape)
+        } else {
+            content.background(.regularMaterial, in: shape)
+                .overlay {
+                    shape.strokeBorder(
+                        LinearGradient(colors: [.white.opacity(0.42), .primary.opacity(0.08), .white.opacity(0.18)],
+                                       startPoint: .topLeading, endPoint: .bottomTrailing),
+                        lineWidth: 1
+                    )
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                }
+        }
+    }
+}
+
 /// A frosted bar background (FrostedTopBar.kt), or a solid one with "Reduce dynamic blur" on.
 struct FrostedBackground: View {
     var reduceBlur = false
@@ -95,7 +120,7 @@ struct SearchField: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
-        .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .modifier(BitChordGlass(shape: RoundedRectangle(cornerRadius: 12, style: .continuous)))
 
         }
     }
@@ -119,7 +144,7 @@ struct QueueNoticeView: View {
         .font(AppTheme.Typeface.bodySmall.weight(.semibold))
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
-        .background(.thinMaterial, in: Capsule())
+        .modifier(BitChordGlass(shape: Capsule()))
         .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
         .accessibilityIdentifier("queueNotice")
 

@@ -214,6 +214,11 @@ struct LyricsPanelContent: View {
     @Environment(\.bitChordOptionalPlayer) private var player: PlayerController?
     @State private var model = LyricsPanelModel()
 
+    private var supportsRowBlur: Bool {
+        if #available(iOS 17, *) { return true }
+        return false
+    }
+
     var body: some View {
         WithPerceptionTracking {
 
@@ -228,8 +233,8 @@ struct LyricsPanelContent: View {
                     trackKey: trackKey,
                     clock: clock,
                     playing: isPlaying && chrome.active,
-                    blurEnabled: settings.lyricsBlur && !settings.reduceDynamicBlur,
-                    glowing: !reduceMotion && !settings.reduceDynamicBlur && settings.lyricsBlur,
+                    blurEnabled: !picking && supportsRowBlur && settings.lyricsBlur && !settings.reduceDynamicBlur,
+                    glowing: !picking && supportsRowBlur && !reduceMotion && !settings.reduceDynamicBlur && settings.lyricsBlur,
                     rises: !systemReduceMotion,
                     reduceMotion: reduceMotion,
                     systemReduceMotion: systemReduceMotion,
@@ -258,7 +263,14 @@ struct LyricsPanelContent: View {
         }
         .onAppear {
             let panel = model
-            clock.onTick = { [weak panel] position in panel?.update(positionMs: position) }
+            // Word highlighting still receives every display frame. Row focus and
+            // scroll targeting only need a coarse clock while playback advances.
+            var lastFocusUpdate: Int?
+            clock.onTick = { [weak panel] position in
+                if let previous = lastFocusUpdate, position >= previous, position - previous < 32 { return }
+                lastFocusUpdate = position
+                panel?.update(positionMs: position)
+            }
             model.update(positionMs: clock.positionMs)
         }
         // A container: without this the identifier lands on every child and hides theirs.
@@ -359,9 +371,11 @@ private struct LyricsList: View {
         WithPerceptionTracking {
 
         ScrollViewReader { proxy in
+            WithPerceptionTracking {
             ScrollView(.vertical, showsIndicators: false) {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(Array(model.lines.enumerated()), id: \.offset) { index, line in
+                        WithPerceptionTracking {
                         row(index: index, line: line)
                             .modifier(LyricFanOut(
                                 elapsedMs: fan.elapsedMs,
@@ -379,6 +393,7 @@ private struct LyricsList: View {
                                 visibleRows.remove(index)
                                 rowTops.tops[index] = nil
                             }
+                        }
                     }
                 }
                 .padding(.horizontal, max(chrome.bleed - LyricsPanelMetrics.glowRoom, 0))
@@ -424,6 +439,7 @@ private struct LyricsList: View {
                 guard playing, model.browsing, !model.isScrolling else { return }
                 try? await Task.sleep(for: .seconds(5))
                 if !Task.isCancelled { model.browsing = false }
+            }
             }
         }
 
@@ -774,10 +790,11 @@ private struct LyricPickGesture: ViewModifier {
     func body(content: Content) -> some View {
         WithPerceptionTracking {
 
-        content.highPriorityGesture(
-            LongPressGesture(minimumDuration: 0.5).onEnded { _ in action() },
-            including: enabled ? .all : .none
-        )
+        if enabled {
+            content.highPriorityGesture(LongPressGesture(minimumDuration: 0.5).onEnded { _ in action() })
+        } else {
+            content
+        }
 
         }
     }
@@ -861,7 +878,7 @@ private struct LyricRow: View {
         // did nothing would be the only sign of it — so the gesture is off there.
         .disabled(!synced && !picking)
         // Outside `.disabled`: plain (untimed) lyrics have no seek, but their lines are still picked.
-        .modifier(LyricPickGesture(enabled: canPick, action: onPick))
+        .modifier(LyricPickGesture(enabled: canPick && !picking, action: onPick))
         // The lane the other voice sings in, kept clear.
         .padding(.leading, duet && alignEnd ? LyricsPanelMetrics.duetLane : 0)
         .padding(.trailing, duet && !alignEnd ? LyricsPanelMetrics.duetLane : 0)

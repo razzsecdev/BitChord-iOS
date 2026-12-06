@@ -102,19 +102,12 @@ struct MiniPlayer: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .background {
-            if settings.reduceDynamicBlur {
-                shape.fill(Color(.secondarySystemBackground))
-            } else {
-                shape.fill(.regularMaterial)
-            }
-        }
+        .modifier(BitChordGlass(shape: shape, reduceBlur: settings.reduceDynamicBlur))
         .overlay(alignment: .bottom) {
             MiniPlayerProgress()
                 .padding(.horizontal, 22)
                 .padding(.bottom, 1)
         }
-        .overlay(shape.strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
         .clipShape(shape)
         .contentShape(shape)
         .onTapGesture {
